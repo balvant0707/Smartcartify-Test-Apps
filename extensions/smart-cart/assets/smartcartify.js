@@ -7594,8 +7594,6 @@ position: relative;
 }
 .sc-freegift-add.loading{opacity:.7;cursor:wait;}
 .icon.icon-cart.cart-lift {
-    height: 2.4rem !important;
-    width: 2.4rem !important;
     fill: currentColor;
     vertical-align: middle;
 }
@@ -8006,7 +8004,7 @@ body.sc-atc-bottom-visible .sc-mobile-open-fallback{
 }
 .sc-open-count{
   position:absolute;
-  top: 5px;
+  top: 0px;
   right: 0;
   min-width: 18px;
   height: 18px !important;
@@ -10157,11 +10155,11 @@ div:empty{
     }, delay);
   };
 
-  const waitForDiscountApplied = async (code, attempts = 8) => {
+  const waitForDiscountApplied = async (code, attempts = 3) => {
     for (let i = 0; i < attempts; i += 1) {
       CART = await fetchCart({ force: true });
-      if (isDiscountAppliedInCart(code) || isManualDiscountCodeRemembered(code)) return true;
-      await new Promise((resolve) => setTimeout(resolve, 250 + i * 100));
+      if (isDiscountAppliedInCart(code)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 120 + i * 80));
     }
     return false;
   };
@@ -10765,10 +10763,10 @@ div:empty{
       iframe.setAttribute("aria-hidden", "true");
       iframe.tabIndex = -1;
       iframe.style.cssText = "position:absolute;width:1px;height:1px;left:-9999px;top:-9999px;border:0;opacity:0;pointer-events:none;";
-      iframe.onload = () => setTimeout(() => finish(true), 250);
+      iframe.onload = () => setTimeout(() => finish(true), 80);
       iframe.onerror = () => finish(false);
       document.body.appendChild(iframe);
-      setTimeout(() => finish(false), 3500);
+      setTimeout(() => finish(false), 1200);
       iframe.src = url;
     });
 
@@ -10815,21 +10813,28 @@ div:empty{
       console.warn("[SmartCartify] discount fetch apply failed, retrying with iframe:", err?.message || err);
     }
 
-    // Shopify's /discount endpoint may not expose the code in cart.js until
-    // checkout. Touch it through a same-origin iframe as well, then persist the
-    // entered code in cart attributes so the drawer can render the applied state
-    // immediately and the checkout button can carry the same code.
+    // Unknown/manual codes must be confirmed by Shopify before the drawer shows
+    // success. Persisting before confirmation makes invalid codes look applied.
     const iframeTouched = await loadDiscountUrlInIframe(target);
     endpointTouched = endpointTouched || iframeTouched;
 
-    rememberManualDiscountCode(normalized);
-    await persistDiscountCodeToCartAttributes(normalized);
-
     invalidateCartCache();
-    const confirmed = await waitForDiscountApplied(normalized, 10);
-    if (confirmed) return true;
+    const confirmed = await waitForDiscountApplied(normalized, 3);
+    if (confirmed) {
+      rememberManualDiscountCode(normalized);
+      await persistDiscountCodeToCartAttributes(normalized);
+      invalidateCartCache();
+      return true;
+    }
 
-    return endpointTouched || isManualDiscountCodeRemembered(normalized);
+    if (endpointTouched) {
+      scStore.del(MANUAL_DISCOUNT_CODE_KEY);
+      scStore.del("__SC_LAST_APPLIED_CODE__");
+      void clearDiscountCode(normalized);
+      invalidateCartCache();
+    }
+
+    return false;
   };
 
 
@@ -10989,7 +10994,21 @@ div:empty{
 
     setDiscountMessage("");
 
+    const configuredCodeRules = getAllCodeDiscountRules();
     const rule = findCodeDiscountRuleByCode(code);
+    if (configuredCodeRules.length && !rule) {
+      scStore.del(MANUAL_DISCOUNT_CODE_KEY);
+      scStore.del("__SC_LAST_APPLIED_CODE__");
+      if (discountInput) discountInput.value = "";
+
+      showDiscountValidationPopup(
+        `Discount code ${String(code).toUpperCase()} is invalid. Please check the code and try again.`,
+        "Discount code not applied",
+        { showPopup: showValidationPopup }
+      );
+      return;
+    }
+
     const validation = validateCodeDiscountRule(rule, getCartSubtotalCents(), code);
 
     if (!validation.ok) {
@@ -11011,8 +11030,7 @@ div:empty{
         scStore.del(MANUAL_DISCOUNT_CODE_KEY);
         scStore.del("__SC_LAST_APPLIED_CODE__");
         if (discountInput) discountInput.value = "";
-        await clearDiscountCode(code);
-        CART = await fetchCart({ force: true });
+        void clearDiscountCode(code);
         throw new Error(`Discount code ${String(code).toUpperCase()} is invalid. Please check the code and try again.`);
       }
 
